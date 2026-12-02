@@ -1,0 +1,90 @@
+name: Daily Sector Update
+
+on:
+  schedule:
+    - cron: "30 12 * * 1-5"   # Mon-Fri 6:00 PM IST
+    - cron: "30 13 * * 1-5"   # Mon-Fri 7:00 PM IST
+  workflow_dispatch:          # "Run workflow" button se kabhi bhi chala sakte ho
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: sector-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url || steps.deploy2.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # .py files galti se .github/workflows folder me upload ho jaayein to bhi chalega:
+      # dono jagah me se jis file ka SCRIPT_VERSION bada hai, wahi chalegi (aur main folder me save ho jayegi)
+      - name: Sabse nayi files lo
+        shell: bash
+        run: |
+          ver() { grep -oE '^SCRIPT_VERSION = [0-9]+' "$1" 2>/dev/null | grep -oE '[0-9]+$' || echo 0; }
+          for f in sector_scan.py swing_dashboard.py; do
+            w=".github/workflows/$f"
+            [ -f "$w" ] || continue
+            vw=$(ver "$w"); vr=$(ver "$f")
+            if [ "${vw:-0}" -gt "${vr:-0}" ]; then
+              cp "$w" "$f"
+              echo "$f: workflows folder wali file (version $vw) chalegi, main folder wali version $vr thi"
+            else
+              echo "$f: main folder wali file (version $vr) chalegi"
+            fi
+          done
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: pip install requests pandas yfinance
+
+      - name: Sector scan chalao
+        run: python sector_scan.py
+
+      - name: History save karo
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data docs sector_scan.py swing_dashboard.py
+          git commit -m "Sector update $(date +'%d %b %Y')" || echo "Kuch naya nahi"
+          git pull --rebase || true
+          git push
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+
+      - id: deploy
+        uses: actions/deploy-pages@v4
+        continue-on-error: true
+
+      # GitHub kabhi-kabhi pehli baar page publish nahi kar pata.
+      # Aisa ho to 1 minute ruk kar dobara upload + publish karo.
+      - name: Thoda ruko
+        if: steps.deploy.outcome == 'failure'
+        run: sleep 60
+
+      - if: steps.deploy.outcome == 'failure'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+          name: github-pages-retry
+
+      - id: deploy2
+        if: steps.deploy.outcome == 'failure'
+        uses: actions/deploy-pages@v4
+        with:
+          artifact_name: github-pages-retry
